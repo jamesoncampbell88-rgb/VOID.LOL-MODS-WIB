@@ -1,98 +1,32 @@
-const express = require("express");
-const fs = require("fs");
-const path = require("path");
-const crypto = require("crypto");
-
-const app = express();
-const PORT = process.env.PORT || 3000;
-const DATA_DIR = process.env.DATA_DIR || "/data";
-const DATA_FILE = path.join(DATA_DIR, "mods.json");
-const SITE_FILE = path.join(DATA_DIR, "site.json");
-const ADMIN_CODE = process.env.ADMIN_CODE;
-let adminToken = null;
-
-app.use(express.json({ limit: "1mb" }));
-app.use(express.static(__dirname));
-
-function readJson(file, fallback) {
-  try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return fallback; }
-}
-function writeJson(file, data) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  const tmp = file + ".tmp";
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
-  fs.renameSync(tmp, file);
-}
-function readMods() { return readJson(DATA_FILE, []); }
-function readSite() {
-  return readJson(SITE_FILE, {
-    siteName: "VOID.LOL-MODS",
-    heroTitle: "Mods for your VR world.",
-    tagline: "Browse community mods and tools. Download what you need and get back to your VR world.",
-    footerText: "Community mod links · Download at your own discretion"
-  });
-}
-function isAdmin(req) {
-  const token = req.get("x-admin-token");
-  return Boolean(token && adminToken && token.length === adminToken.length &&
-    crypto.timingSafeEqual(Buffer.from(token), Buffer.from(adminToken)));
-}
-function adminOnly(req, res, next) {
-  if (!isAdmin(req)) return res.status(401).json({ error: "Admin login required." });
-  next();
-}
-function validUrl(value) {
-  try { const u = new URL(value); return u.protocol === "https:" || u.protocol === "http:"; }
-  catch { return false; }
-}
-
-app.get("/api/mods", (_req, res) => res.json(readMods()));
-app.get("/api/site", (_req, res) => res.json(readSite()));
-
-app.post("/api/admin/login", (req, res) => {
-  if (!ADMIN_CODE || typeof req.body.code !== "string" || req.body.code !== ADMIN_CODE)
-    return res.status(401).json({ error: "Wrong admin code." });
-  adminToken = crypto.randomBytes(32).toString("hex");
-  res.json({ token: adminToken });
-});
-
-app.post("/api/mods", adminOnly, (req, res) => {
-  const { name, category, description, url } = req.body || {};
-  if (!name || !validUrl(url)) return res.status(400).json({ error: "Mod name and valid download URL required." });
-  const mods = readMods();
-  mods.unshift({ id: crypto.randomUUID(), name: String(name).slice(0, 100), category: String(category || "MOD").slice(0, 60), description: String(description || "").slice(0, 500), url: String(url).slice(0, 2000) });
-  writeJson(DATA_FILE, mods);
-  res.json(mods);
-});
-
-app.put("/api/mods/:id", adminOnly, (req, res) => {
-  const { name, category, description, url } = req.body || {};
-  if (!name || !validUrl(url)) return res.status(400).json({ error: "Mod name and valid download URL required." });
-  const mods = readMods();
-  const index = mods.findIndex(m => m.id === req.params.id);
-  if (index < 0) return res.status(404).json({ error: "Mod not found." });
-  mods[index] = { ...mods[index], name: String(name).slice(0, 100), category: String(category || "MOD").slice(0, 60), description: String(description || "").slice(0, 500), url: String(url).slice(0, 2000) };
-  writeJson(DATA_FILE, mods);
-  res.json(mods);
-});
-
-app.delete("/api/mods/:id", adminOnly, (req, res) => {
-  const mods = readMods().filter(m => m.id !== req.params.id);
-  writeJson(DATA_FILE, mods);
-  res.json(mods);
-});
-
-app.put("/api/site", adminOnly, (req, res) => {
-  const current = readSite();
-  const input = req.body || {};
-  const site = {
-    siteName: String(input.siteName || current.siteName).slice(0, 70),
-    heroTitle: String(input.heroTitle || current.heroTitle).slice(0, 120),
-    tagline: String(input.tagline || current.tagline).slice(0, 300),
-    footerText: String(input.footerText || current.footerText).slice(0, 180)
-  };
-  writeJson(SITE_FILE, site);
-  res.json(site);
-});
-
-app.listen(PORT, "0.0.0.0", () => console.log("VOID.LOL-MODS server listening on " + PORT));
+const express=require("express"),fs=require("fs"),path=require("path"),crypto=require("crypto");
+const app=express(),PORT=process.env.PORT||3000,DATA_DIR=process.env.DATA_DIR||"/data";
+const FILES={mods:path.join(DATA_DIR,"mods.json"),site:path.join(DATA_DIR,"site.json"),announcements:path.join(DATA_DIR,"announcements.json"),users:path.join(DATA_DIR,"admins.json"),activity:path.join(DATA_DIR,"activity.json")};
+const ADMIN_CODE=process.env.ADMIN_CODE;let sessions=new Map();
+app.use(express.json({limit:"1mb"}));app.use(express.static(__dirname));
+function read(file,fallback){try{return JSON.parse(fs.readFileSync(file,"utf8"))}catch{return fallback}}
+function write(file,data){fs.mkdirSync(DATA_DIR,{recursive:true});const tmp=file+".tmp";fs.writeFileSync(tmp,JSON.stringify(data,null,2));fs.renameSync(tmp,file)}
+const mods=()=>read(FILES.mods,[]),site=()=>read(FILES.site,{siteName:"VOID.LOL-MODS",heroTitle:"Mods for your VR world.",tagline:"Browse community mods and tools. Download what you need and get back to your VR world.",footerText:"Community mod links · Download at your own discretion",accentColor:"#a855f7",logoUrl:""});
+const announcements=()=>read(FILES.announcements,[]),users=()=>read(FILES.users,[]),activity=()=>read(FILES.activity,[]);
+function log(action,detail){const a=activity();a.unshift({id:crypto.randomUUID(),action,detail:String(detail||"").slice(0,180),at:new Date().toISOString()});write(FILES.activity,a.slice(0,100))}
+function admin(req){const t=req.get("x-admin-token");return t&&sessions.has(t)}
+function guard(req,res,next){if(!admin(req))return res.status(401).json({error:"Admin login required."});next()}
+function validUrl(v){try{const u=new URL(v);return ["https:","http:"].includes(u.protocol)}catch{return false}}
+function hash(code,salt){return crypto.scryptSync(code,salt,64).toString("hex")}
+app.get("/api/mods",(_q,res)=>res.json(mods().filter(m=>!m.hidden)));
+app.get("/api/site",(_q,res)=>res.json(site()));
+app.get("/api/announcements",(_q,res)=>res.json(announcements()));
+app.post("/api/admin/login",(req,res)=>{const code=req.body?.code;if(typeof code!=="string")return res.status(401).json({error:"Wrong admin code."});let role=null;if(ADMIN_CODE&&code===ADMIN_CODE)role="owner";else{const u=users().find(x=>hash(code,x.salt)===x.hash);if(u)role=u.id}if(!role)return res.status(401).json({error:"Wrong admin code."});const token=crypto.randomBytes(32).toString("hex");sessions.set(token,role);res.json({token})});
+app.get("/api/admin/stats",guard,(_q,res)=>{const all=mods();res.json({mods:all.filter(m=>!m.hidden).length,downloads:all.reduce((n,m)=>n+(m.downloads||0),0),announcements:announcements().length})});
+app.post("/api/mods",guard,(req,res)=>{const {name,category,description,url}=req.body||{};if(!name||!validUrl(url))return res.status(400).json({error:"Mod name and valid download URL required."});const all=mods();all.unshift({id:crypto.randomUUID(),name:String(name).slice(0,100),category:String(category||"MOD").slice(0,60),description:String(description||"").slice(0,500),url:String(url).slice(0,2000),downloads:0,featured:false,hidden:false,order:Date.now()});write(FILES.mods,all);log("Mod published",name);res.json(all)});
+app.put("/api/mods/:id",guard,(req,res)=>{const {name,category,description,url}=req.body||{};if(!name||!validUrl(url))return res.status(400).json({error:"Mod name and valid download URL required."});const all=mods(),i=all.findIndex(m=>m.id===req.params.id);if(i<0)return res.status(404).json({error:"Mod not found."});all[i]={...all[i],name:String(name).slice(0,100),category:String(category||"MOD").slice(0,60),description:String(description||"").slice(0,500),url:String(url).slice(0,2000)};write(FILES.mods,all);log("Mod edited",name);res.json(all)});
+app.patch("/api/mods/:id",guard,(req,res)=>{const all=mods(),i=all.findIndex(m=>m.id===req.params.id);if(i<0)return res.status(404).json({error:"Mod not found."});for(const k of ["featured","hidden","order"])if(k in req.body)all[i][k]=k==="order"?Number(req.body[k]):Boolean(req.body[k]);write(FILES.mods,all);log("Mod settings changed",all[i].name);res.json(all)});
+app.delete("/api/mods/:id",guard,(req,res)=>{const all=mods().filter(m=>m.id!==req.params.id);write(FILES.mods,all);log("Mod deleted",req.params.id);res.json(all)});
+app.get("/api/mods/:id/download",(req,res)=>{const all=mods(),m=all.find(x=>x.id===req.params.id&&!x.hidden);if(!m)return res.status(404).send("Mod not found");m.downloads=(m.downloads||0)+1;write(FILES.mods,all);res.redirect(m.url)});
+app.put("/api/site",guard,(req,res)=>{const c=site(),i=req.body||{},s={siteName:String(i.siteName||c.siteName).slice(0,70),heroTitle:String(i.heroTitle||c.heroTitle).slice(0,120),tagline:String(i.tagline||c.tagline).slice(0,300),footerText:String(i.footerText||c.footerText).slice(0,180),accentColor:/^#[0-9a-f]{6}$/i.test(i.accentColor)?i.accentColor:(c.accentColor||"#a855f7"),logoUrl:i.logoUrl&&validUrl(i.logoUrl)?String(i.logoUrl).slice(0,2000):""};write(FILES.site,s);log("Website appearance updated","Branding and theme");res.json(s)});
+app.post("/api/announcements",guard,(req,res)=>{const {title,body}=req.body||{};if(!title||!body)return res.status(400).json({error:"Title and message are required."});const a=announcements();a.unshift({id:crypto.randomUUID(),title:String(title).slice(0,100),body:String(body).slice(0,1000),createdAt:new Date().toISOString()});write(FILES.announcements,a);log("Announcement published",title);res.json(a)});
+app.delete("/api/announcements/:id",guard,(req,res)=>{const a=announcements().filter(x=>x.id!==req.params.id);write(FILES.announcements,a);log("Announcement deleted",req.params.id);res.json(a)});
+app.get("/api/admin/users",guard,(_q,res)=>res.json(users().map(({id,username})=>({id,username}))));
+app.post("/api/admin/users",guard,(req,res)=>{const {username,code}=req.body||{};if(!username||typeof code!=="string"||code.length<12)return res.status(400).json({error:"Enter a username and an access code of at least 12 characters."});const all=users();if(all.some(x=>x.username.toLowerCase()===String(username).toLowerCase()))return res.status(409).json({error:"That admin username already exists."});const salt=crypto.randomBytes(16).toString("hex"),u={id:crypto.randomUUID(),username:String(username).slice(0,40),salt,hash:hash(code,salt)};all.push(u);write(FILES.users,all);log("Admin access added",u.username);res.json({id:u.id,username:u.username,code})});
+app.delete("/api/admin/users/:id",guard,(req,res)=>{const role=sessions.get(req.get("x-admin-token"));if(role!=="owner")return res.status(403).json({error:"Only the primary owner can remove admin accounts."});const all=users().filter(x=>x.id!==req.params.id);write(FILES.users,all);log("Admin access removed",req.params.id);res.json({ok:true})});
+app.get("/api/admin/activity",guard,(_q,res)=>res.json(activity().slice(0,30)));
+app.listen(PORT,"0.0.0.0",()=>console.log("VOID.LOL-MODS server listening on "+PORT));
